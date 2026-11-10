@@ -5,7 +5,12 @@ import {
 import { SettingsAPI } from '@utils/settings';
 import { formatInput } from '../runtime/navigation';
 import { getSpaceConfig, getWispDomains } from '../runtime/config';
-import { generateWisp, probeWisp, resolveWisp } from '../runtime/wisp';
+import {
+	generateWisp,
+	probeWisp,
+	resolveWisp,
+	type WispStartupOptions
+} from '../runtime/wisp';
 import { apiUrl } from '../runtime/api';
 import { normalizeProxyEngine } from '../runtime/proxy-settings';
 import type { createProxyConfig } from '../runtime/codec';
@@ -13,6 +18,7 @@ import { verifyBootstrapContext } from '../runtime/bootstrap';
 import { assetUrl, resolveAssetConfig } from '../runtime/asset-url';
 
 type ProxyTransportInstance = Partial<ProxyTransport>;
+const NativeWebSocket = globalThis.WebSocket;
 
 type ProxyTransportConstructor = new (
 	opts: Record<string, any>
@@ -95,7 +101,7 @@ class Proxy implements ProxyInterface {
 		getSpaceConfig().buildId
 	);
 
-	constructor() {
+	constructor(endpointOptions: WispStartupOptions = {}) {
 		this.settings = new SettingsAPI();
 
 		this.ready = (async () => {
@@ -137,16 +143,24 @@ class Proxy implements ProxyInterface {
 				'https://search.brave.com/search?q=%s';
 			this.transportVar =
 				(await this.settings.getItem('transports')) || 'libcurl';
-			this.wispUrl =
+			const wispUrl =
 				bootstrap?.wispUrl ??
 				(await resolveWisp(
 					getSpaceConfig(),
 					await this.settings.getItem('wisp'),
 					{
+						...endpointOptions,
+						Socket: endpointOptions.Socket ?? NativeWebSocket,
 						ping: probeWisp,
 						generate: () => generateWisp(getWispDomains())
 					}
 				));
+			if (endpointOptions.signal?.aborted)
+				throw new DOMException(
+					'Runtime startup cancelled',
+					'AbortError'
+				);
+			this.wispUrl = wispUrl;
 		})();
 	}
 

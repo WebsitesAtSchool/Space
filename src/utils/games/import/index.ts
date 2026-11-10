@@ -3,7 +3,6 @@ import { TruffledGames } from './truffled';
 import { SeleniteGames } from './selenite';
 import { VelaraGames } from './velara';
 import { CoolMathGames } from './coolmath';
-import { DogeUBGames } from './dogeub';
 import { PokiGames } from './poki';
 
 const importerFetch = async (url: string, params?: any): Promise<string> => {
@@ -97,7 +96,7 @@ class ImportedGames {
 	coolmath: CoolMathGames;
 	//vapor: VaporGames;
 	//dogeub: DogeUBGames;
-	//poki: PokiGames;
+	poki: PokiGames;
 	fetch: (url: string, params?: any) => Promise<string>;
 	constructor() {
 		this.fetch = importerFetch;

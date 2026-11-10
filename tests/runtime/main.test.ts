@@ -46,6 +46,16 @@ vi.mock('../../src/hooks/useLocalStorage', () => ({
 	readSetting: async (_key: string, fallback: unknown) => fallback
 }));
 
+// Keep these script/shadow doubles narrow, but give the early status region a
+// real outer DOM (status behavior is exercised in server-connection-status).
+const statusDocument = () => {
+	const doc = new JSDOM('<body></body>').window.document;
+	return {
+		getElementsByTagNameNS: doc.getElementsByTagNameNS.bind(doc),
+		createElementNS: doc.createElementNS.bind(doc)
+	};
+};
+
 afterEach(() => {
 	vi.unstubAllGlobals();
 	vi.unstubAllEnvs();
@@ -63,6 +73,7 @@ it('actual main entry selects runtime before scripts, passes games initial route
 		attachShadow: () => root
 	});
 	const doc = {
+		...statusDocument(),
 		open() {},
 		write() {},
 		writeln() {},
@@ -121,6 +132,7 @@ it('standalone preparation loads only the shared Space proxy configuration scrip
 		attachShadow: () => root
 	});
 	const doc = {
+		...statusDocument(),
 		open() {},
 		write() {},
 		writeln() {},

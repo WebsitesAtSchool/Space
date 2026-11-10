@@ -31,7 +31,9 @@ describe('standalone Wisp selection', () => {
 		const runtime = await selectRuntime(win, async () => {
 			await resolveWisp(config(), null, {
 				ping: async () => false,
-				generate: () => 'wss://candidate.test/'
+				generate: () => {
+					throw new Error('configure SPACE_WISP_URL');
+				}
 			});
 			throw new Error('unreachable');
 		});
@@ -69,25 +71,24 @@ describe('standalone Wisp selection', () => {
 		runtime.dispose();
 	});
 	it('preserves saved endpoints without probing or generating', async () => {
-		const deps = { ping: vi.fn(), generate: vi.fn() };
+		const deps = { ping: vi.fn(), generate: vi.fn(), probe: vi.fn() };
 		expect(
 			await resolveWisp(config(), 'wss://saved.test/wisp/', deps)
 		).toBe('wss://saved.test/wisp/');
 		expect(deps.ping).not.toHaveBeenCalled();
 		expect(deps.generate).not.toHaveBeenCalled();
+		expect(deps.probe).not.toHaveBeenCalled();
 	});
 	it.each(['https:', 'http:'])(
 		'server defaults to same-origin /w/ on %s',
 		async protocol => {
 			vi.stubGlobal('location', { protocol, host: 'space.test:6060' });
-			expect(
-				await resolveWisp(config('server'), null, {
-					ping: vi.fn(),
-					generate: vi.fn()
-				})
-			).toBe(
+			const deps = { ping: vi.fn(), generate: vi.fn(), probe: vi.fn() };
+			expect(await resolveWisp(config('server'), null, deps)).toBe(
 				`${protocol === 'https:' ? 'wss' : 'ws'}://space.test:6060/w/`
 			);
+			expect(deps.probe).not.toHaveBeenCalled();
+			expect(deps.generate).not.toHaveBeenCalled();
 		}
 	);
 	it('static uses explicit external endpoint independently of API availability', async () => {
@@ -101,44 +102,114 @@ describe('standalone Wisp selection', () => {
 			resolveWisp(c, null, { ping: async () => false, generate })
 		).rejects.toThrow('configured');
 	});
-	it('returns first reachable generated candidate', async () => {
-		let count = 0;
+	it('uses one CF, inline fixed fallback, then one Dino URL with progress', async () => {
+		const urls: string[] = [];
+		const phases: string[] = [];
+		const generate = vi.fn(() => 'wss://cf.test/wisp/');
+		const generateDino = vi.fn(() => 'wss://random.net.dino.icu/wisp/');
 		expect(
 			await resolveWisp(config(), null, {
-				generate: () => `wss://candidate${++count}.test/w/`,
-				ping: async url => url.includes('candidate3')
-			})
-		).toBe('wss://candidate3.test/w/');
-		expect(count).toBe(3);
-	});
-	it('caps generated probes at five and reports exhaustion', async () => {
-		let count = 0;
-		await expect(
-			resolveWisp(config(), null, {
-				generate: () => `wss://candidate${++count}.test/`,
+				generate,
+				generateDino,
 				ping: async () => {
-					throw new Error('offline');
-				}
-			})
-		).rejects.toThrow('five');
-		expect(count).toBe(5);
-	});
-	it('bounds even a hanging probe to five seconds per attempt', async () => {
-		vi.useFakeTimers();
-		let count = 0;
-		const result = expect(
-			resolveWisp(config(), null, {
-				generate: () => {
-					count++;
-					return 'wss://candidate.test/';
+					throw new Error('automatic must use owned probe');
 				},
-				ping: () => new Promise(() => {})
+				probe: async url => {
+					urls.push(url);
+					return urls.length === 3;
+				},
+				onProgress: p => phases.push(p.phase)
 			})
-		).rejects.toThrow('five');
-		await vi.advanceTimersByTimeAsync(24_999);
-		expect(count).toBe(5);
+		).toBe('wss://random.net.dino.icu/wisp/');
+		expect(urls).toEqual([
+			'wss://cf.test/wisp/',
+			'wss://TmlnaHROZXR3b3JrV2lucw.net.dino.icu/wisp/',
+			'wss://random.net.dino.icu/wisp/'
+		]);
+		expect(generate).toHaveBeenCalledOnce();
+		expect(generateDino).toHaveBeenCalledOnce();
+		expect(phases).toEqual([
+			'cloudflare',
+			'fixed-fallback',
+			'generating',
+			'connected'
+		]);
+	});
+	it('bounds hanging probes to 5s and Dino to 120s without returning a failed candidate', async () => {
+		vi.useFakeTimers();
+		const generate = vi.fn(() => 'wss://cf.test/wisp/');
+		const generateDino = vi.fn(() => 'wss://random.net.dino.icu/wisp/');
+		const urls: string[] = [];
+		const result = resolveWisp(config(), null, {
+			generate,
+			generateDino,
+			ping: vi.fn(),
+			probe: url => {
+				urls.push(url);
+				return new Promise(() => {});
+			}
+		}).then(
+			() => null,
+			error => error
+		);
+		await vi.advanceTimersByTimeAsync(129_999);
+		expect(urls.length).toBeGreaterThan(3);
 		await vi.advanceTimersByTimeAsync(1);
-		await result;
+		expect(await result).toBeInstanceOf(Error);
+		expect((await result).message).toContain('deadline');
+		expect(generate).toHaveBeenCalledOnce();
+		expect(generateDino).toHaveBeenCalledOnce();
+		expect(new Set(urls.slice(2))).toEqual(
+			new Set(['wss://random.net.dino.icu/wisp/'])
+		);
+		expect(vi.getTimerCount()).toBe(0);
+	});
+	it('injected fallback probes never change configured endpoint semantics', async () => {
+		const probe = vi.fn(async () => true);
+		const generate = vi.fn();
+		await expect(
+			resolveWisp(
+				{ ...config(), wispUrl: 'wss://explicit.test/w/' },
+				null,
+				{
+					ping: async () => false,
+					probe,
+					generate
+				}
+			)
+		).rejects.toThrow('configured');
+		expect(probe).not.toHaveBeenCalled();
+		expect(generate).not.toHaveBeenCalled();
+	});
+	it('automatic default uses the owned native socket and abort cleans up without further fallback', async () => {
+		vi.useFakeTimers();
+		let socket!: EventTarget & { close: ReturnType<typeof vi.fn> };
+		const urls: string[] = [];
+		const Socket = class extends EventTarget {
+			close = vi.fn();
+			constructor(url: string) {
+				super();
+				socket = this;
+				urls.push(url);
+			}
+		} as unknown as typeof WebSocket;
+		const controller = new AbortController();
+		const phases: string[] = [];
+		const result = resolveWisp(config(), null, {
+			generate: () => 'wss://native.test/wisp/',
+			ping: vi.fn(),
+			Socket,
+			signal: controller.signal,
+			onProgress: p => phases.push(p.phase)
+		}).then(
+			() => null,
+			error => error
+		);
+		controller.abort();
+		expect((await result).name).toBe('AbortError');
+		expect(socket.close).toHaveBeenCalledOnce();
+		expect(urls).toEqual(['wss://native.test/wisp/']);
+		expect(phases).toEqual(['cloudflare', 'cancelled']);
 		expect(vi.getTimerCount()).toBe(0);
 	});
 	it('generates only within explicitly supplied domain configuration', () => {

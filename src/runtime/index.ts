@@ -2,6 +2,7 @@ import { discoverProxyContext } from '../bridge/client';
 import type { Proxy } from '../utils/proxy';
 import { resolveNavigation } from './navigation';
 import { assetUrl } from './asset-url';
+import type { WispStartupOptions } from './wisp';
 
 export interface SpaceRuntime {
 	readonly mode: 'standalone' | 'delegated' | 'unavailable';
@@ -24,15 +25,22 @@ export interface SpaceRuntime {
 }
 
 export async function createStandaloneRuntime(
-	prepareScripts: () => Promise<void>
+	prepareScripts: () => Promise<void>,
+	endpointOptions: WispStartupOptions = {}
 ): Promise<SpaceRuntime> {
 	await prepareScripts();
 	const { Proxy } = await import('../utils/proxy');
-	const proxy = new Proxy();
+	if (endpointOptions.signal?.aborted)
+		throw new DOMException('Runtime startup cancelled', 'AbortError');
+	const proxy = new Proxy(endpointOptions);
 	try {
 		await proxy.ready;
+		if (endpointOptions.signal?.aborted)
+			throw new DOMException('Runtime startup cancelled', 'AbortError');
 		const config = proxy.config.sj;
 		if (typeof config?.func === 'function') await config.func();
+		if (endpointOptions.signal?.aborted)
+			throw new DOMException('Runtime startup cancelled', 'AbortError');
 	} catch (error) {
 		proxy.dispose();
 		throw error;

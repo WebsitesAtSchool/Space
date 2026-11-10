@@ -1,8 +1,18 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ImportedGames } from '../../src/utils/games/import';
+import { DogeUBGames } from '../../src/utils/games/import/dogeub';
+import { PokiGames } from '../../src/utils/games/import/poki';
 
 describe('imported games orchestration', () => {
-	it('runs the initialized importers without touching disabled sources', async () => {
+	afterEach(() => vi.restoreAllMocks());
+
+	it('runs the enabled importers without touching disabled sources', async () => {
+		const dogeub = vi
+			.spyOn(DogeUBGames.prototype, 'rewriteGamesList')
+			.mockResolvedValue([{ name: 'DogeUB game' }]);
+		const poki = vi
+			.spyOn(PokiGames.prototype, 'rewriteGamesList')
+			.mockResolvedValue([]);
 		const importedGames = new ImportedGames();
 		importedGames.gnMath.rewriteGamesList = async () => [
 			{ name: 'GN-Math game' }
@@ -19,9 +29,6 @@ describe('imported games orchestration', () => {
 		importedGames.coolmath.rewriteGamesList = vi.fn(async () => [
 			{ name: 'Coolmath game' }
 		]);
-		importedGames.dogeub.rewriteGamesList = vi.fn(async () => [
-			{ name: 'DogeUB game' }
-		]);
 
 		const games = await importedGames.fetchGamesList();
 
@@ -32,7 +39,8 @@ describe('imported games orchestration', () => {
 			'Velara game'
 		]);
 		expect(importedGames.coolmath.rewriteGamesList).not.toHaveBeenCalled();
-		expect(importedGames.dogeub.rewriteGamesList).not.toHaveBeenCalled();
+		expect(dogeub).not.toHaveBeenCalled();
+		expect(poki).not.toHaveBeenCalled();
 	});
 
 	it('strips a trailing webport label before filtering duplicate names', async () => {
@@ -46,7 +54,6 @@ describe('imported games orchestration', () => {
 		importedGames.selenite.rewriteGamesList = async () => [];
 		importedGames.velara.rewriteGamesList = async () => [];
 		importedGames.coolmath.rewriteGamesList = async () => [];
-		importedGames.dogeub.rewriteGamesList = async () => [];
 
 		const games = await importedGames.fetchGamesList();
 

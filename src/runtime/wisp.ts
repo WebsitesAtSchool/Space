@@ -7,6 +7,21 @@ import {
 	validateWispUrl,
 	type SpaceConfig
 } from './config';
+import {
+	resolveGeneratedEndpoint,
+	type EndpointOptions
+} from './endpoint-fallback';
+
+export type WispStartupOptions = Pick<
+	EndpointOptions,
+	'signal' | 'onProgress' | 'Socket'
+>;
+export interface WispDependencies extends WispStartupOptions {
+	ping(url: string): Promise<boolean>;
+	generate(): string;
+	generateDino?: () => string;
+	probe?: EndpointOptions['probe'];
+}
 
 export const WISP_PROBE_TIMEOUT = 5000;
 
@@ -33,7 +48,7 @@ async function boundedProbe(
 export async function resolveWisp(
 	config: SpaceConfig,
 	saved: string | null,
-	deps: { ping(url: string): Promise<boolean>; generate(): string }
+	deps: WispDependencies
 ): Promise<string> {
 	validateConfig(config);
 	if (saved) return validateWispUrl(saved);
@@ -50,13 +65,16 @@ export async function resolveWisp(
 			'The configured Wisp endpoint is unreachable; check deployment configuration'
 		);
 	}
-	for (let attempt = 0; attempt < 5; attempt++) {
-		const candidate = validateWispUrl(deps.generate(), true);
-		if (await boundedProbe(candidate, deps.ping)) return candidate;
-	}
-	throw new Error(
-		'No generated Wisp endpoint was reachable after five attempts; configure SPACE_WISP_URL'
-	);
+	return resolveGeneratedEndpoint({
+		generateCloudflare: () => validateWispUrl(deps.generate(), true),
+		generateDino: deps.generateDino
+			? () => validateWispUrl(deps.generateDino!(), true)
+			: undefined,
+		probe: deps.probe,
+		Socket: deps.Socket,
+		signal: deps.signal,
+		onProgress: deps.onProgress
+	});
 }
 
 // Generation is a convenience, not an availability guarantee.

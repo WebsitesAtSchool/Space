@@ -59,6 +59,24 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('runtime selection', () => {
+	it('aborting while controller startup is pending disposes instead of returning a stale runtime', async () => {
+		const abort = new AbortController();
+		let finish!: () => void;
+		spies.worker.mockImplementation(
+			() =>
+				new Promise<void>(resolve => {
+					finish = resolve;
+				})
+		);
+		const result = createStandaloneRuntime(async () => {}, {
+			signal: abort.signal
+		});
+		await vi.waitFor(() => expect(spies.worker).toHaveBeenCalledOnce());
+		abort.abort();
+		finish();
+		await expect(result).rejects.toMatchObject({ name: 'AbortError' });
+		expect(spies.dispose).toHaveBeenCalledOnce();
+	});
 	it('navigation generations are per iframe and never assign an obsolete URL while the newest check is pending', async () => {
 		const releases: (() => void)[] = [];
 		spies.discover.mockResolvedValue({

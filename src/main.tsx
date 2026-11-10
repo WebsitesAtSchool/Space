@@ -17,6 +17,7 @@ import { reportSvgReady } from './runtime/svg-ready';
 import { shadowMode as getShadowMode } from './runtime/shadow-mode';
 import { injectSpaceAds } from './runtime/ads';
 import { assetUrl } from './runtime/asset-url';
+import { createServerConnectionStartup } from './runtime/serverConnectionStatus';
 
 function SvgReady() {
 	useEffect(() => {
@@ -59,11 +60,42 @@ const boot = async () => {
 	}
 
 	if (window === window.top) injectSpaceAds();
-	const runtime = await selectRuntime(window, () =>
-		createStandaloneRuntime(prepareRuntimeScripts)
+	const startup = createServerConnectionStartup(
+		document,
+		async options => {
+			let automaticExhausted = false;
+			const runtime = await selectRuntime(window, () =>
+				createStandaloneRuntime(prepareRuntimeScripts, {
+					...options,
+					onProgress: progress => {
+						// Only the owned automatic resolver emits generation-budget
+						// exhaustion. Other startup failures retain the unavailable App
+						// and its original diagnostic, not an endpoint-specific Retry.
+						automaticExhausted =
+							progress.phase === 'failed' &&
+							progress.budgetMs !== undefined &&
+							progress.elapsedMs >= progress.budgetMs;
+						if (progress.phase !== 'failed' || automaticExhausted)
+							options.onProgress(progress);
+					}
+				})
+			);
+			if (runtime.mode === 'unavailable' && automaticExhausted) {
+				runtime.dispose();
+				throw new Error(runtime.error ?? 'Runtime unavailable');
+			}
+			return runtime;
+		},
+		async runtime => {
+			window.proxy = runtime;
+			await initShadowApp(runtime);
+		},
+		runtime => runtime.dispose()
 	);
-	window.proxy = runtime;
-	await initShadowApp(runtime);
+	window.addEventListener('pagehide', event => {
+		if (!event.persisted) startup.dispose();
+	});
+	await startup.start();
 };
 
 const originalDocumentOpen = document.open.bind(document);
