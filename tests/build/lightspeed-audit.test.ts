@@ -198,6 +198,72 @@ test("wisp: inline hit is a baremux-code violation", async () => {
   }
 });
 
+test("the epoxy.*transport pattern inside ep/ lands in allowed, not violations", async () => {
+  const dir = await makeDist();
+  try {
+    await writeDoc(dir, "index.html", CLEAN_HTML);
+    await mkdir(join(dir, "ep"), { recursive: true });
+    // The exact vendored glue shape: wasm.epoxyclient_new(addHeapObject(transport —
+    // matches the verbatim /epoxy.*transport/i baremux-code pattern.
+    await writeFile(
+      join(dir, "ep", "index.mjs"),
+      "const ret = wasm.epoxyclient_new(addHeapObject(transport), ptr0);"
+    );
+    const report = await auditDistTree(dir);
+    expect(
+      report.violations,
+      JSON.stringify(report.violations)
+    ).toEqual([]);
+    expect(report.allowed).toHaveLength(1);
+    expect(report.allowed[0]!.rule).toBe("baremux-code");
+    expect(report.allowed[0]!.file).toBe("ep/index.mjs");
+    expect(report.allowed[0]!.detail).toContain("epoxyclient_new");
+    expect(formatAuditReport(report)).toContain("Allowed hits");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("the epoxy.*transport pattern outside ep/ still violates", async () => {
+  const dir = await makeDist();
+  try {
+    await writeDoc(dir, "index.html", CLEAN_HTML);
+    await mkdir(join(dir, "assets"), { recursive: true });
+    // Same glue-shaped text under assets/: the allowlist is scoped to ep/ only.
+    await writeFile(
+      join(dir, "assets", "q1a2b3c4d-312d0366fbe38b6e.js"),
+      "const ret = wasm.epoxyclient_new(addHeapObject(transport), ptr0);"
+    );
+    const report = await auditDistTree(dir);
+    const hits = report.violations.filter(v => v.rule === "baremux-code");
+    expect(hits, JSON.stringify(report.violations)).toHaveLength(1);
+    expect(hits[0]!.detail).toContain("epoxy.*transport");
+    expect(report.violations).toHaveLength(1);
+    expect(report.allowed).toEqual([]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("other baremux-code patterns are NOT allowlisted inside ep/", async () => {
+  const dir = await makeDist();
+  try {
+    await writeDoc(dir, "index.html", CLEAN_HTML);
+    await mkdir(join(dir, "ep"), { recursive: true });
+    await writeFile(
+      join(dir, "ep", "index.js"),
+      "const client = new BareMux.BareClient();"
+    );
+    const report = await auditDistTree(dir);
+    const hits = report.violations.filter(v => v.rule === "baremux-code");
+    expect(hits, JSON.stringify(report.violations)).toHaveLength(1);
+    expect(report.violations).toHaveLength(1);
+    expect(report.allowed).toEqual([]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("T11 history-stash object literal is a violation", async () => {
   const dir = await makeDist();
   try {

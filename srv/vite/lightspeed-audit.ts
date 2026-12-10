@@ -1,6 +1,9 @@
 import { readdir, readFile } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 
+// Adapted from Daydream's srv/vite/lightspeed-audit.ts (AGPL-3.0 project,
+// see LICENSE); retargeted for Space's dist layout. No sibling runtime imports.
+//
 // Static Lightspeed Helper audit gate.
 // Pattern constants below are copied VERBATIM from the Lightspeed Helper
 // 1.5.4.1796327826 audit script in docs/evasion-handoff-2026-12-09.md §7.1
@@ -12,7 +15,9 @@ import { join, relative } from 'node:path';
 // The built output is supposed to be fully scrubbed, so ANY hit of any
 // pattern in any scanned file is a violation — with one reserved allowlist:
 // `setTransport(`/`setTransports(` occurrences are counted into
-// `report.reserved` instead (the only permitted baremux-pattern kind).
+// `report.reserved` instead (the only permitted baremux-pattern kind), and
+// one evidence-cited allowed-hit list (vendored epoxy wasm-bindgen glue under
+// `ep/`, see EPOXY_GLUE_ALLOWLIST below) counted into `report.allowed`.
 //
 // Space adaptation notes (vs the root Daydream module this was ported from):
 // - The top document is `dist/index.html` (Space's shell is emitted at the
@@ -21,9 +26,9 @@ import { join, relative } from 'node:path';
 //   (the latter optional — Space emits it only when the login page ships).
 // - `sw.js` is NOT special-cased: it lives at the dist root in Space and is
 //   covered by the generic recursive script scan (no app/-specific path).
-// - One Space-specific rule (`fern-filename`): no built file may carry the
-//   Fern source chunk-naming scheme `assets/<main|index|setup|proxy|
-//   transport>-<hex>.<js|css>` — the opaque seeded chunk-naming guarantees
+// - One Space-specific rule (`fern-asset-naming`): no built file may carry
+//   the Fern source chunk-naming scheme `assets/<main|index|setup|proxy|
+//   transport>-<hash>.<js|css>` — the opaque seeded chunk-naming guarantees
 //   this; pinned here so a naming regression fails the gate.
 // This module stays self-contained per Space's "no sibling runtime imports"
 // rule (see srv/vite/scrub.ts header).
@@ -50,6 +55,7 @@ export interface AuditReport {
 	violations: Violation[];
 	reserved: ReservedUse[];
 	belowThreshold: BelowThresholdHit[];
+	allowed: Violation[];
 }
 
 // --- VERBATIM BEGIN: docs/evasion-handoff-2026-12-09.md §7.1 (Helper 1.5.4.1796327826) ---
@@ -177,11 +183,52 @@ const HISTORY_STASH =
 const SET_TRANSPORT = /setTransports?\s*\(/g;
 
 // Space-specific rule: the Fern source chunk-naming scheme must never appear
-// as a built filename (hex hash shape exactly as Fern emits it). The opaque
-// seeded chunk-naming guarantees this; pinned here so a naming regression
-// fails the gate instead of shipping a recognizable Fern tree.
-const FERN_FILENAME =
-	/^assets\/(?:main|index|setup|proxy|transport)-[0-9a-f]+\.(?:js|css)$/i;
+// as a built filename. The opaque seeded chunk-naming guarantees this; pinned
+// here so a naming regression fails the gate instead of shipping a
+// recognizable Fern tree. Pattern as specified by the hardening plan (Task 9
+// eliminates exactly these names).
+const FERN_ASSET_NAMING =
+	/^assets\/(main|index|setup|proxy|transport)-[^/?#]+\.(?:js|css)$/;
+
+// ALLOWED HIT (evidence-cited): files under `ep/` are the vendored
+// @mercuryworkshop/epoxy-transport Emscripten/wasm-bindgen glue, copied by
+// srv/vite/copy.ts (copyMap.epoxy, routePaths.epoxy = 'ep', files: ['*']).
+// They are loaded ONLY as a dynamic ES module import in the top document's
+// realm — src/utils/proxy.ts TRANSPORT_MODULES.epoxy = '/ep/index.mjs',
+// consumed by createTransport()'s `await import(...)`. `ep/index.js` is
+// referenced nowhere (no script tag, no `new Worker(`, no fetch). The
+// Helper's detector inputs are document-scoped facts (handoff §8) and the
+// §7.1 audit script ("it sees what the blocker sees") runs CODE detectors
+// over the textContent of src-less <script> elements only: a dynamic module
+// import never becomes a script element and its body is never read. Its only
+// detector-visible surface is its URL (`/ep/index.mjs`, via performance
+// resource entries), which matches no URL pattern (`/\/epoxy\//i` requires
+// the literal "epoxy/" path segment). A JS-side byte-rename of the
+// epoxy-named identifiers is wasm-UNSAFE: every epoxyclient*/__wbg_epoxyclient*
+// name is an export of ep/vh1sr.wasm (verified via WebAssembly.Module.exports;
+// `epoxyclient_new` included, invoked as `wasm.epoxyclient_new(...)`), and the
+// scrub's ABI guard (scrub.ts wasmSymbols → scrubText, "Preserve WASM ABI
+// symbols too") already preserves them for exactly that reason — the .wasm is
+// byte-exact (scrub.ts binary-integrity check), so its export names are
+// immovable. Hence `/epoxy.*transport/` hits inside ep/ are recorded into
+// report.allowed — counted and visible, never silently dropped.
+const EPOXY_GLUE_ALLOWLIST = {
+	filePrefix: 'ep/',
+	rule: 'baremux-code',
+	patternSource: 'epoxy.*transport'
+};
+
+function isAllowedHit(
+	rule: string,
+	file: string,
+	patternSource: string
+): boolean {
+	return (
+		rule === EPOXY_GLUE_ALLOWLIST.rule &&
+		file.startsWith(EPOXY_GLUE_ALLOWLIST.filePrefix) &&
+		patternSource === EPOXY_GLUE_ALLOWLIST.patternSource
+	);
+}
 
 // advancedObfuscation thresholds (handoff §7.2 "Launcher shape / heuristics").
 // Applied to the TOP DOCUMENT's inline scripts only.
@@ -390,6 +437,7 @@ export async function auditDistTree(dir: string): Promise<AuditReport> {
 	const violations: Violation[] = [];
 	const reserved: ReservedUse[] = [];
 	const belowThreshold: BelowThresholdHit[] = [];
+	const allowed: Violation[] = [];
 	const rel = (path: string) => relative(dir, path);
 
 	// Space: the shell is emitted at the dist root.
@@ -475,12 +523,15 @@ export async function auditDistTree(dir: string): Promise<AuditReport> {
 		for (const { file, text } of scriptTexts) {
 			for (const pattern of patterns) {
 				const hit = firstMatch(pattern, text);
-				if (hit !== undefined)
-					violations.push({
-						rule,
-						file,
-						detail: `/${pattern.source}/ matched ${JSON.stringify(hit.slice(0, 140))}`
-					});
+				if (hit === undefined) continue;
+				const violation = {
+					rule,
+					file,
+					detail: `/${pattern.source}/ matched ${JSON.stringify(hit.slice(0, 140))}`
+				};
+				if (isAllowedHit(rule, file, pattern.source))
+					allowed.push(violation);
+				else violations.push(violation);
 			}
 		}
 	}
@@ -489,11 +540,11 @@ export async function auditDistTree(dir: string): Promise<AuditReport> {
 	// naming scheme is a violation regardless of its contents.
 	for (const path of allFiles) {
 		const relPath = rel(path);
-		if (FERN_FILENAME.test(relPath))
+		if (FERN_ASSET_NAMING.test(relPath))
 			violations.push({
-				rule: 'fern-filename',
+				rule: 'fern-asset-naming',
 				file: relPath,
-				detail: `built filename matches the Fern source naming scheme /${FERN_FILENAME.source}/`
+				detail: `built filename matches the Fern source naming scheme /${FERN_ASSET_NAMING.source}/`
 			});
 	}
 
@@ -687,7 +738,7 @@ export async function auditDistTree(dir: string): Promise<AuditReport> {
 		});
 	}
 
-	return { violations, reserved, belowThreshold };
+	return { violations, reserved, belowThreshold, allowed };
 }
 
 export function formatAuditReport(report: AuditReport): string {
@@ -715,6 +766,13 @@ export function formatAuditReport(report: AuditReport): string {
 			`Below T13 fern branch (counted, not violations): ${report.belowThreshold.length}`
 		);
 		for (const hit of report.belowThreshold)
+			lines.push(`  [${hit.rule}] ${hit.file}: ${hit.detail}`);
+	}
+	if (report.allowed.length > 0) {
+		lines.push(
+			`Allowed hits (evidence-cited allowlist, counted not violations): ${report.allowed.length}`
+		);
+		for (const hit of report.allowed)
 			lines.push(`  [${hit.rule}] ${hit.file}: ${hit.detail}`);
 	}
 	return lines.join('\n');
