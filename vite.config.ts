@@ -9,9 +9,15 @@ import { viteStaticCopy } from 'vite-plugin-static-copy';
 import { copyRoutes } from './srv/vite/copy.ts';
 import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
+import { spaceChunkName } from './srv/vite/chunk-names';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
+
+// Opaque seeded chunk-group naming: emitted chunk names must not reveal
+// library/vendor fingerprints (e.g. vendor-react, main). Same seed as the
+// production scrub pipeline.
+const spaceSeed = process.env.SPACE_SCRUB_SEED ?? 'space-dev';
 
 export default defineConfig(({ mode }) => ({
 	// Views use MemoryRouter; only real HTML documents should resolve over HTTP.
@@ -52,31 +58,48 @@ export default defineConfig(({ mode }) => ({
 		reportCompressedSize: false,
 		rolldownOptions: {
 			input: {
-				main: resolve(__dirname, 'index.html'),
-				newtab: resolve(__dirname, 'newtab.html')
+				// Entry keys become emitted chunk basenames under /assets/ (both
+				// index.html and newtab.html references are rewritten by Vite).
+				[spaceChunkName('main', spaceSeed)]: resolve(__dirname, 'index.html'),
+				[spaceChunkName('newtab', spaceSeed)]: resolve(__dirname, 'newtab.html')
 			},
 			output: {
 				codeSplitting: {
 					minSize: 10000,
 					groups: [
 						{
-							name: 'vendor-react',
+							name: spaceChunkName('vendor-react', spaceSeed),
 							test: /[\\/]node_modules[\\/](react|react-dom|react-router-dom)[\\/]/,
 							priority: 20
 						},
 						{
-							name: 'vendor-motion',
+							name: spaceChunkName('vendor-motion', spaceSeed),
 							test: /[\\/]node_modules[\\/]framer-motion[\\/]/,
 							priority: 20
 						},
 						{
-							name: 'vendor-lucide',
+							name: spaceChunkName('vendor-lucide', spaceSeed),
 							test: /[\\/]node_modules[\\/]lucide-react[\\/]/,
 							priority: 20
 						},
 						{
-							name: 'vendor-utils',
+							name: spaceChunkName('vendor-utils', spaceSeed),
 							test: /[\\/]node_modules[\\/](axios|localforage|chalk)[\\/]/,
+							priority: 20
+						},
+						{
+							// Shared module splitting already emits these two chunks;
+							// the group only makes their names opaque. minSize: 0 keeps
+							// the current (sub-10KB) chunks from being merged away.
+							name: spaceChunkName('ads', spaceSeed),
+							test: /[\\/]src[\\/]runtime[\\/]ads\.[jt]sx?$/,
+							minSize: 0,
+							priority: 20
+						},
+						{
+							name: spaceChunkName('useLocalStorage', spaceSeed),
+							test: /[\\/]src[\\/]hooks[\\/]useLocalStorage\.[jt]sx?$/,
+							minSize: 0,
 							priority: 20
 						}
 					]
