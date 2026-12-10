@@ -76,6 +76,7 @@ export async function acceptanceFixture({
 	host = null,
 	shoestring = false,
 	entry = 'html',
+	outputDir = resolve(root, 'dist'),
 	externalSmoke = false,
 	fontsUnavailable = false
 } = {}) {
@@ -84,10 +85,10 @@ export async function acceptanceFixture({
 		servers = [];
 	let sourceOffline = false;
 	const manifest = JSON.parse(
-		await readFile(resolve(root, 'dist/space-manifest.json'), 'utf8')
+		await readFile(resolve(outputDir, 'space-manifest.json'), 'utf8')
 	);
 	const spaceConfig = JSON.parse(
-		await readFile(resolve(root, 'dist/space-config.json'), 'utf8')
+		await readFile(resolve(outputDir, 'space-config.json'), 'utf8')
 	);
 	const contentTypes = new Map(
 		manifest.assets.map(asset => [asset.path, asset.contentType])
@@ -175,11 +176,10 @@ export async function acceptanceFixture({
 				return;
 			}
 			const file = resolve(
-				root,
-				'dist',
+				outputDir,
 				'.' + (path === '/' ? '/index.html' : path)
 			);
-			if (!file.startsWith(resolve(root, 'dist') + '/'))
+			if (!file.startsWith(resolve(outputDir) + '/'))
 				throw Error('unsafe');
 			res.setHeader('Content-Type', contentTypes.get(path) || mime(file));
 			res.end(await readFile(file));

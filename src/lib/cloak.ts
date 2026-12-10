@@ -1,5 +1,14 @@
 import { readSetting } from '../hooks/useLocalStorage';
 
+const defaultTitle = 'Dashboard';
+const originalTitles = new WeakMap<Document, string>();
+const originalTitle = (doc: Document): string => {
+	if (!originalTitles.has(doc)) {
+		originalTitles.set(doc, doc.title || doc.documentElement.querySelector('title')?.textContent?.trim() || defaultTitle);
+	}
+	return originalTitles.get(doc)!;
+};
+
 export interface CloakPreset {
 	title: string;
 	favicon: string;
@@ -8,7 +17,7 @@ export interface CloakPreset {
 
 export const cloakPresets: Record<string, CloakPreset> = {
 	None: {
-		title: 'space',
+		title: defaultTitle,
 		favicon: '/favicon.ico',
 		redirect: 'https://google.com'
 	},
@@ -60,7 +69,7 @@ export const resolveCloak = async (
 				favicon = normalizeUrl(rawFavicon);
 			}
 
-			let title = 'space';
+			let title = defaultTitle;
 			if (rawTitle) {
 				title = urlRe.test(rawTitle)
 					? (() => {
@@ -106,21 +115,23 @@ const setFavicon = (doc: Document, href: string) => {
 	img.src = href;
 };
 
-const applyToParent = (title: string, favicon: string) => {
+const applyToParent = (title: string, favicon: string, restore = false) => {
 	try {
 		if (window.parent && window.parent.document !== document) {
-			window.parent.document.title = title;
+			const parentTitle = originalTitle(window.parent.document);
+			window.parent.document.title = restore ? parentTitle : title;
 			setFavicon(window.parent.document, favicon);
 		}
 	} catch {}
 };
 
 export const applyCloak = async (preset: string) => {
+	const title = originalTitle(document);
 	const cloak = await resolveCloak(preset);
 	if (!cloak) {
-		document.title = 'space';
+		document.title = title;
 		setFavicon(document, '/favicon.ico');
-		applyToParent('space', '/favicon.ico');
+		applyToParent(title, '/favicon.ico', true);
 		return;
 	}
 
@@ -160,7 +171,7 @@ export const launchAboutBlank = async (preset: string) => {
 export const launchBlob = async (preset: string) => {
 	const cloak = await resolveCloak(preset);
 	const redirect = cloak?.redirect ?? 'https://google.com';
-	const title = cloak?.title ?? 'space';
+	const title = cloak?.title ?? originalTitle(document);
 	const favicon = cloak?.favicon ?? '/favicon.ico';
 
 	const html = `<!DOCTYPE html>

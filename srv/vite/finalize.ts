@@ -6,6 +6,8 @@ import { validateConfig } from '../../src/runtime/config';
 import { spaceScrub, walkFiles } from './scrub';
 import { assertArtifacts, cacheControl } from './assert-artifacts';
 import { writeManifest, verifyManifest } from './manifest';
+import { obfuscateProductionTree, assertProductionTree } from './production-obfuscation';
+import { createEmbeddedSvg } from './svg-host';
 
 // Some installed transports embed their WASM but retain an alternate URL
 // branch without shipping that file. Emit the identical valid payload at the
@@ -127,6 +129,10 @@ export async function finalizeBuild(
 	await wireRuntimeDefaults(outDir);
 	await materializeWasmFallbacks(outDir);
 	const result = await spaceScrub(outDir);
+	await obfuscateProductionTree(outDir, process.env.SPACE_SCRUB_SEED ?? config.buildId);
+	// SVG contains serialized inline scripts. Regenerate from transformed HTML
+	// instead of guessing which string literals inside the wrapper are code.
+	await writeFile(join(outDir, 'index.svg'), createEmbeddedSvg(await readFile(join(outDir, 'index.html'), 'utf8')));
 	await addressFinalAssets(outDir);
 	const headers = ['/*\n  Cache-Control: no-cache\n'];
 	for (const file of await walkFiles(outDir)) {
@@ -139,6 +145,7 @@ export async function finalizeBuild(
 	await assertArtifacts(outDir, { finalized: true });
 	await writeManifest(outDir, config.buildId);
 	await verifyManifest(outDir);
+	await assertProductionTree(outDir);
 	console.log(
 		`[space:finalize] validated ${result.files} files; final-byte manifest emitted`
 	);
