@@ -11,6 +11,10 @@ import {
 	resolveWisp,
 	type WispStartupOptions
 } from '../runtime/wisp';
+import {
+	migrateWispKeys,
+	WISP_KEY
+} from '../runtime/wisp-keys';
 import { apiUrl } from '../runtime/api';
 import { normalizeProxyEngine } from '../runtime/proxy-settings';
 import type { createProxyConfig } from '../runtime/codec';
@@ -143,11 +147,14 @@ class Proxy implements ProxyInterface {
 				'https://search.brave.com/search?q=%s';
 			this.transportVar =
 				(await this.settings.getItem('transports')) || 'libcurl';
+			// Carry wisp settings written by pre-constants builds over to
+			// the current keys before anything reads or writes them.
+			await migrateWispKeys(this.settings);
 			const wispUrl =
 				bootstrap?.wispUrl ??
 				(await resolveWisp(
 					getSpaceConfig(),
-					await this.settings.getItem('wisp'),
+					await this.settings.getItem(WISP_KEY),
 					{
 						...endpointOptions,
 						Socket: endpointOptions.Socket ?? NativeWebSocket,
@@ -278,7 +285,7 @@ class Proxy implements ProxyInterface {
 
 	async swapWispServer(url: string) {
 		this.wispUrl = url;
-		await this.settings.setItem('wisp', url);
+		await this.settings.setItem(WISP_KEY, url);
 		await this.setTransports();
 	}
 
