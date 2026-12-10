@@ -489,6 +489,87 @@ test("newtab.html and night-login.html are scanned as documents", async () => {
   }
 });
 
+test("a secondary document (newtab.html) breaching the domain budget fires with its own file", async () => {
+  const dir = await makeDist();
+  try {
+    await writeDoc(dir, "index.html", CLEAN_HTML);
+    const srcs = Array.from(
+      { length: 9 },
+      (_, i) => `<script src="https://host${i}.example.net/app.js"></script>`
+    ).join("");
+    await writeDoc(
+      dir,
+      "newtab.html",
+      `<!doctype html><html><body>${srcs}</body></html>`
+    );
+    const report = await auditDistTree(dir);
+    const hits = report.violations.filter(
+      v => v.rule === "external-domain-budget"
+    );
+    // The budget runs per served top document, not only on the shell:
+    // newtab.html's 9 non-CDN domains must fire, attributed to newtab.html.
+    expect(hits, JSON.stringify(report.violations)).toHaveLength(1);
+    expect(hits[0]!.file).toBe("newtab.html");
+    expect(hits[0]!.detail).toContain("9");
+    expect(report.violations).toHaveLength(1);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("31 _0x variables in a secondary document inline script breach the obfuscation counter", async () => {
+  const dir = await makeDist();
+  try {
+    await writeDoc(dir, "index.html", CLEAN_HTML);
+    const vars = Array.from(
+      { length: 31 },
+      (_, i) => `const _0x${i.toString(16).padStart(2, "0")}=${i};`
+    ).join("");
+    await writeDoc(
+      dir,
+      "newtab.html",
+      `<!doctype html><html><body><script>${vars}</script></body></html>`
+    );
+    const report = await auditDistTree(dir);
+    const hits = report.violations.filter(
+      v => v.rule === "advanced-obfuscation"
+    );
+    // The counters run per served top document, not only on the shell.
+    expect(hits, JSON.stringify(report.violations)).toHaveLength(1);
+    expect(hits[0]!.file).toBe("newtab.html");
+    expect(hits[0]!.detail).toContain("_0x");
+    expect(report.violations).toHaveLength(1);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("secondary documents below every per-document threshold stay clean", async () => {
+  const dir = await makeDist();
+  try {
+    await writeDoc(dir, "index.html", CLEAN_HTML);
+    const srcs = Array.from(
+      { length: 7 },
+      (_, i) => `<script src="https://host${i}.example.net/app.js"></script>`
+    ).join("");
+    const vars = Array.from(
+      { length: 29 },
+      (_, i) => `const _0x${i.toString(16).padStart(2, "0")}=${i};`
+    ).join("");
+    await writeDoc(
+      dir,
+      "newtab.html",
+      `<!doctype html><html><body>${srcs}<script>${vars}</script></body></html>`
+    );
+    await writeDoc(dir, "night-login.html", CLEAN_HTML);
+    const report = await auditDistTree(dir);
+    // 7 non-CDN domains (≤ budget) and 29 _0x vars (< threshold): clean.
+    expect(report.violations, JSON.stringify(report.violations)).toEqual([]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("missing top document throws instead of auditing an empty tree", async () => {
   const dir = await mkdtemp(join("/tmp/opencode", "lightspeed-audit-empty-"));
   try {
