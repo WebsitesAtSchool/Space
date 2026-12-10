@@ -15,11 +15,18 @@ export const INTERNAL_NAMES = [
   'FONT_OBFUSCATION_CONFIG',
 ] as const;
 export const DOM_NAMES = ['font-obfuscation-ready', 'ddx-gtag-inline', 'ob-fonts.css', 'ob-fonts.js', 'app-host'] as const;
+// Lightspeed transport identity. Renamed only on exact equality with the whole
+// identifier or string literal; markup occurrences must not be bounded by
+// [\w./:-] on either side, so /wisp/, wispUrl and __ddxOverrideWisp never match.
+export const LIGHTSPEED_NAMES = [
+  'wisp', 'wisp:encoded', 'wisp:changed',
+  'wisp_connections', 'WispConnection', 'WispWebSocket',
+] as const;
 
 export function createProductionMap(seed: string, corpus: string): Record<string, string> {
   const map: Record<string, string> = Object.create(null);
   const used = new Set<string>();
-  for (const name of [...INTERNAL_NAMES, ...DOM_NAMES]) {
+  for (const name of [...INTERNAL_NAMES, ...DOM_NAMES, ...LIGHTSPEED_NAMES]) {
     for (let attempt = 0; attempt < 1024; attempt++) {
       const suffix = name.endsWith('.css') ? '.css' : name.endsWith('.js') ? '.js' : '';
       const token = 'q' + createHmac('sha256', seed).update(`production:${name}:${attempt}`).digest('hex').slice(0, 15) + suffix;
@@ -35,15 +42,27 @@ export function createProductionMap(seed: string, corpus: string): Record<string
 
 // These are explicitly owned font/analytics tokens, never visible copy. Bound
 // replacements so larger names and remote URLs cannot be rewritten by accident.
-export function transformProductionText(source: string, map: Record<string, string>): string {
+// DOM_NAMES keep the word-boundary rule; LIGHTSPEED_NAMES rename only when the
+// occurrence is not bounded by [\w./:-] on either side (protects /wisp/).
+const escapeRegExp = (name: string): string => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+function transformOwnedText(source: string, map: Record<string, string>, lightspeed: boolean): string {
   return source.split(/((?:https?:|wss?:)?\/\/[^\s'"`<>\\]+)/g).map((part, index) => {
     if (index % 2) return part;
     for (const name of DOM_NAMES) {
-      const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const escaped = escapeRegExp(name);
       part = part.replace(new RegExp(`(?<![\\w-])${escaped}(?![\\w-])`, 'g'), () => map[name]!);
+    }
+    if (lightspeed) for (const name of LIGHTSPEED_NAMES) {
+      if (!Object.hasOwn(map, name)) continue;
+      const escaped = escapeRegExp(name);
+      part = part.replace(new RegExp(`(?<![\\w./:-])${escaped}(?![\\w./:-])`, 'g'), () => map[name]!);
     }
     return part;
   }).join('');
+}
+
+export function transformProductionText(source: string, map: Record<string, string>): string {
+  return transformOwnedText(source, map, true);
 }
 
 function parse(source: string, fileName: string): ts.SourceFile {
@@ -96,7 +115,10 @@ export function transformProductionJavaScript(source: string, map: Record<string
     }
     if (ts.isIdentifier(node) || ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
       const name = node.text;
-      const token = Object.hasOwn(map, name) ? map[name]! : ts.isIdentifier(node) ? name : transformProductionText(name, map);
+      // LIGHTSPEED_NAMES rename only on exact equality with the full literal:
+      // skip the boundary-regex text path for them so a `/wisp/` substring
+      // inside a JS string can never match.
+      const token = Object.hasOwn(map, name) ? map[name]! : ts.isIdentifier(node) ? name : transformOwnedText(name, map, false);
       if (token !== name) {
         const encoded = JSON.stringify(token).slice(1, -1).replace(/</g, '\\u003c');
         const text = ts.isIdentifier(node) ? token : ts.isNoSubstitutionTemplateLiteral(node) ? `\`${encoded.replace(/`/g, '\\`').replace(/\$\{/g, '\\${')}\`` : `"${encoded}"`;

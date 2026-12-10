@@ -1,7 +1,7 @@
-import { expect, test } from 'vitest';
+import { describe, expect, it, test } from 'vitest';
 import { runInNewContext } from 'node:vm';
 import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
-import { createProductionMap, transformProductionJavaScript, obfuscateProductionTree, assertProductionTree } from '../../srv/vite/production-obfuscation';
+import { createProductionMap, transformProductionJavaScript, transformProductionText, LIGHTSPEED_NAMES, obfuscateProductionTree, assertProductionTree } from '../../srv/vite/production-obfuscation';
 
 test('controller and injected client agree on owned keys without renaming external host APIs', () => {
   const source = 'const rawClientUrl=5;globalThis.packet={rawClientUrl};globalThis.result=Reflect.get(packet,"rawClientUrl");globalThis.external="https://example.test/rawClientUrl";';
@@ -110,4 +110,58 @@ test.each(['production-rename-map.json', 'client.js.map'])('final gate rejects p
     await writeFile(`${dir}/${name}`, '{}');
     await expect(assertProductionTree(dir)).rejects.toThrow(/private|map/i);
   } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+// Ownership audit (LIGHTSPEED_NAMES): repo grep shows no source consumers of
+// `wisp_connections` / `WispConnection` / `WispWebSocket` outside the bundled
+// @mercuryworkshop/proxy-transports glue, which self-assigns via exact string
+// literals (renamed consistently by this transform).
+describe('LIGHTSPEED_NAMES exact-match transform', () => {
+  const map = createProductionMap('seed-fixture', [
+    "'wisp'", "'wisp:encoded'", "'wisp:changed'",
+    'wss://x/y/wisp/', "'/wisp/'", 'wispUrl', '__ddxOverrideWisp',
+    'wisp:{wisp_connections:1,WispConnection:2,WispWebSocket:3}',
+  ].join('\n'));
+
+  it('allocates every lightspeed name in the production map', () => {
+    expect(Object.keys(map)).toEqual(expect.arrayContaining([...LIGHTSPEED_NAMES]));
+  });
+
+  it('renames every exact lightspeed string literal and identifier', () => {
+    const src = 'const a="wisp"; f("wisp:encoded"); g("wisp:changed"); h(wisp_connections); i(WispConnection); j(WispWebSocket);';
+    const out = transformProductionJavaScript(src, map);
+    for (const name of LIGHTSPEED_NAMES) {
+      expect(out).toContain(map[name]!);
+      expect(out).not.toContain(name);
+    }
+  });
+
+  it('never rewrites the /wisp/ path in JS strings, wss:// templates or markup href, nor wispUrl', () => {
+    const src = 'const u="/wisp/"; const w=wss(`wss://h/wisp/`); const n=obj.wispUrl;';
+    const out = transformProductionJavaScript(src, map);
+    expect(out).toContain('"/wisp/"');
+    expect(out).toContain('wss://h/wisp/');
+    expect(out).toContain('obj.wispUrl');
+    const html = transformProductionText('<a href="/wisp/">x</a><i data-k="wisp">y</i>', map);
+    expect(html).toContain('href="/wisp/"');
+    expect(html).toContain(`data-k="${map['wisp']}"`);
+  });
+
+  it('renames shorthand properties and member access identically', () => {
+    const src = 'const cfg = { kind, wisp }; use(cfg.wisp);';
+    const out = transformProductionJavaScript(src, map);
+    expect(out).not.toContain('wisp');
+    const tokens = out.match(new RegExp(map['wisp']!, 'g')) ?? [];
+    expect(tokens.length).toBe(2);
+  });
+
+  it('renames the proxy-transports option key and its consumer access identically', () => {
+    const producer = 'const wispUrl="u"; const opts = { wisp: wispUrl };';
+    const consumer = 'globalThis.result = options.wisp;';
+    const out = transformProductionJavaScript(producer, map) + transformProductionJavaScript(consumer, map);
+    expect(out).toContain(`${map['wisp']}: wispUrl`);
+    expect(out).toContain(`options.${map['wisp']}`);
+    expect(out).toContain('wispUrl');
+    expect(out).not.toContain('wisp:');
+  });
 });
